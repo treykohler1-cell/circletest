@@ -1,0 +1,282 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no">
+<title>Play Button Remover</title>
+<style>
+  :root{
+    --bg:#0b0b0c; --panel:#161618; --line:#2a2a2e;
+    --txt:#f2f2f3; --muted:#9a9aa2; --accent:#2ec27e; --accent2:#249b63;
+  }
+  *{box-sizing:border-box; -webkit-tap-highlight-color:transparent;}
+  html,body{margin:0; height:100%;}
+  body{
+    background:var(--bg); color:var(--txt);
+    font-family:-apple-system,BlinkMacSystemFont,"Segoe UI",Roboto,sans-serif;
+    display:flex; flex-direction:column; min-height:100%;
+  }
+  header{padding:14px 16px 8px; text-align:center;}
+  header h1{margin:0; font-size:18px; letter-spacing:.3px;}
+  header p{margin:4px 0 0; font-size:12px; color:var(--muted);}
+  #stage{
+    flex:1; display:flex; align-items:center; justify-content:center;
+    position:relative; overflow:hidden; touch-action:none;
+    background:
+      linear-gradient(45deg,#1a1a1c 25%,transparent 25%),
+      linear-gradient(-45deg,#1a1a1c 25%,transparent 25%),
+      linear-gradient(45deg,transparent 75%,#1a1a1c 75%),
+      linear-gradient(-45deg,transparent 75%,#1a1a1c 75%);
+    background-size:20px 20px;
+    background-position:0 0,0 10px,10px -10px,-10px 0;
+  }
+  #wrap{position:relative; line-height:0; max-width:100%; max-height:100%;}
+  canvas{display:block; max-width:100%; max-height:100%; touch-action:none;}
+  #ring{
+    position:absolute; border:2px solid var(--accent);
+    border-radius:50%; pointer-events:none;
+    box-shadow:0 0 0 9999px rgba(0,0,0,.45);
+    display:none;
+  }
+  #empty{color:var(--muted); font-size:14px; text-align:center; padding:0 30px;}
+  .controls{padding:12px 16px calc(12px + env(safe-area-inset-bottom)); background:var(--panel); border-top:1px solid var(--line);}
+  .row{display:flex; gap:10px; margin-bottom:10px;}
+  .row:last-child{margin-bottom:0;}
+  button,label.btn{
+    flex:1; border:none; border-radius:12px; padding:13px 12px;
+    font-size:14px; font-weight:600; color:var(--txt);
+    background:#26262a; cursor:pointer; text-align:center;
+    display:flex; align-items:center; justify-content:center; gap:6px;
+  }
+  button:active,label.btn:active{filter:brightness(1.3);}
+  button.primary{background:var(--accent); color:#062;}
+  button:disabled{opacity:.4;}
+  .slider{display:flex; align-items:center; gap:10px; font-size:12px; color:var(--muted);}
+  input[type=range]{flex:1; accent-color:var(--accent);}
+  #file{display:none;}
+  .hint{font-size:11px; color:var(--muted); text-align:center; margin:0 0 8px;}
+</style>
+</head>
+<body>
+<header>
+  <h1>Play Button Remover</h1>
+  <p>Drag the circle over the button · pinch or slide to resize · tap Erase</p>
+</header>
+
+<div id="stage">
+  <div id="empty">Tap “Load Image” to start.<br>Everything runs on your device — nothing is uploaded.</div>
+  <div id="wrap" style="display:none">
+    <canvas id="cv"></canvas>
+    <div id="ring"></div>
+  </div>
+</div>
+
+<div class="controls">
+  <p class="hint" id="hint">Position the green circle, then Erase.</p>
+  <div class="slider">
+    Size
+    <input id="size" type="range" min="8" max="400" value="70" disabled>
+  </div>
+  <div class="row" style="margin-top:10px">
+    <label class="btn" for="file">📁 Load Image</label>
+    <input id="file" type="file" accept="image/*">
+    <button id="erase" class="primary" disabled>✨ Erase</button>
+  </div>
+  <div class="row">
+    <button id="undo" disabled>↩︎ Undo</button>
+    <button id="save" disabled>⬇︎ Save</button>
+  </div>
+</div>
+
+<script>
+const cv = document.getElementById('cv');
+const ctx = cv.getContext('2d', {willReadFrequently:true});
+const ring = document.getElementById('ring');
+const wrap = document.getElementById('wrap');
+const empty = document.getElementById('empty');
+const fileIn = document.getElementById('file');
+const sizeIn = document.getElementById('size');
+const eraseB = document.getElementById('erase');
+const undoB = document.getElementById('undo');
+const saveB = document.getElementById('save');
+const hint = document.getElementById('hint');
+
+let img = null;            // natural-size image data backing the canvas
+let cx=0, cy=0, r=70;      // circle in canvas (natural) pixels
+let history = [];          // undo stack of ImageData
+let fileName = 'image';
+
+function fitRingToCanvas(){
+  // map canvas natural coords -> displayed coords
+  const rect = cv.getBoundingClientRect();
+  const sx = rect.width / cv.width;
+  const sy = rect.height / cv.height;
+  ring.style.display='block';
+  ring.style.width  = (r*2*sx)+'px';
+  ring.style.height = (r*2*sy)+'px';
+  ring.style.left = (cx*sx - r*sx)+'px';
+  ring.style.top  = (cy*sy - r*sy)+'px';
+}
+
+function loadImage(file){
+  fileName = (file.name||'image').replace(/\.[^.]+$/,'');
+  const url = URL.createObjectURL(file);
+  const im = new Image();
+  im.onload = ()=>{
+    cv.width = im.naturalWidth;
+    cv.height = im.naturalHeight;
+    ctx.drawImage(im,0,0);
+    URL.revokeObjectURL(url);
+    empty.style.display='none';
+    wrap.style.display='block';
+    history = [];
+    // default circle: center, sized to ~1/6 of the smaller dimension
+    cx = cv.width/2; cy = cv.height/2;
+    r = Math.max(20, Math.min(cv.width,cv.height)/6);
+    sizeIn.min = 8; sizeIn.max = Math.min(cv.width,cv.height)/1.5;
+    sizeIn.value = r;
+    [sizeIn,eraseB,saveB].forEach(b=>b.disabled=false);
+    requestAnimationFrame(fitRingToCanvas);
+  };
+  im.src = url;
+}
+
+fileIn.addEventListener('change', e=>{ if(e.target.files[0]) loadImage(e.target.files[0]); });
+
+sizeIn.addEventListener('input', ()=>{ r = +sizeIn.value; fitRingToCanvas(); });
+
+// ---- drag the ring to position it ----
+let dragging=false, startX, startY, startCx, startCy;
+function canvasScale(){ const rect=cv.getBoundingClientRect(); return cv.width/rect.width; }
+
+function pointerDown(e){
+  dragging=true;
+  const t = e.touches?e.touches[0]:e;
+  startX=t.clientX; startY=t.clientY; startCx=cx; startCy=cy;
+}
+function pointerMove(e){
+  if(!dragging) return;
+  e.preventDefault();
+  const t = e.touches?e.touches[0]:e;
+  const s = canvasScale();
+  cx = Math.max(0, Math.min(cv.width,  startCx + (t.clientX-startX)*s));
+  cy = Math.max(0, Math.min(cv.height, startCy + (t.clientY-startY)*s));
+  fitRingToCanvas();
+}
+function pointerUp(){ dragging=false; }
+
+// pinch to resize
+let pinchStart=null, pinchR=0;
+function dist(a,b){ return Math.hypot(a.clientX-b.clientX, a.clientY-b.clientY); }
+
+wrap.addEventListener('touchstart', e=>{
+  if(e.touches.length===2){ pinchStart=dist(e.touches[0],e.touches[1]); pinchR=r; dragging=false; }
+  else pointerDown(e);
+}, {passive:false});
+wrap.addEventListener('touchmove', e=>{
+  if(e.touches.length===2 && pinchStart){
+    e.preventDefault();
+    const d = dist(e.touches[0],e.touches[1]);
+    r = Math.max(8, Math.min(+sizeIn.max, pinchR * d/pinchStart));
+    sizeIn.value = r; fitRingToCanvas();
+  } else pointerMove(e);
+}, {passive:false});
+wrap.addEventListener('touchend', e=>{ if(e.touches.length<2) pinchStart=null; pointerUp(); });
+wrap.addEventListener('mousedown', pointerDown);
+window.addEventListener('mousemove', pointerMove);
+window.addEventListener('mouseup', pointerUp);
+window.addEventListener('resize', ()=>{ if(img!==null||wrap.style.display==='block') fitRingToCanvas(); });
+
+// ---------- INPAINTING ----------
+// Builds a circular mask, then fills it with a directional + diffusion inpaint
+// that reconstructs gradients from the surrounding ring of known pixels.
+function erase(){
+  const W=cv.width, H=cv.height;
+  const before = ctx.getImageData(0,0,W,H);
+  history.push(ctx.getImageData(0,0,W,H));
+  if(history.length>8) history.shift();
+  undoB.disabled=false;
+
+  const data = before.data;
+  const mask = new Uint8Array(W*H); // 1 = unknown (to fill)
+  const R = r, R2 = R*R;
+  const x0=Math.max(0,Math.floor(cx-R)), x1=Math.min(W,Math.ceil(cx+R));
+  const y0=Math.max(0,Math.floor(cy-R)), y1=Math.min(H,Math.ceil(cy+R));
+  for(let y=y0;y<y1;y++) for(let x=x0;x<x1;x++){
+    const dx=x-cx, dy=y-cy;
+    if(dx*dx+dy*dy<=R2) mask[y*W+x]=1;
+  }
+
+  // 1) Directional fill: 16 rays per pixel, blend nearest known colors weighted by 1/dist.
+  const dirs=[];
+  for(let a=0;a<16;a++){ const t=a*Math.PI/8; dirs.push([Math.cos(t),Math.sin(t)]); }
+  const out = new Float32Array(W*H*3);
+  for(let y=y0;y<y1;y++) for(let x=x0;x<x1;x++){
+    if(!mask[y*W+x]) continue;
+    let wr=0, sr=0,sg=0,sb=0;
+    for(const [ux,uy] of dirs){
+      let px=x, py=y, steps=0;
+      while(steps<2*R+4){
+        px+=ux; py+=uy; steps++;
+        const ix=Math.round(px), iy=Math.round(py);
+        if(ix<0||iy<0||ix>=W||iy>=H) break;
+        if(!mask[iy*W+ix]){
+          const w=1/steps, i=(iy*W+ix)*4;
+          sr+=data[i]*w; sg+=data[i+1]*w; sb+=data[i+2]*w; wr+=w;
+          break;
+        }
+      }
+    }
+    const o=(y*W+x)*3;
+    if(wr>0){ out[o]=sr/wr; out[o+1]=sg/wr; out[o+2]=sb/wr; }
+    else { const i=(y*W+x)*4; out[o]=data[i]; out[o+1]=data[i+1]; out[o+2]=data[i+2]; }
+  }
+  // write directional result
+  for(let y=y0;y<y1;y++) for(let x=x0;x<x1;x++){
+    if(!mask[y*W+x]) continue;
+    const o=(y*W+x)*3, i=(y*W+x)*4;
+    data[i]=out[o]; data[i+1]=out[o+1]; data[i+2]=out[o+2];
+  }
+
+  // 2) A few harmonic smoothing passes inside the mask to remove seams.
+  for(let pass=0; pass<25; pass++){
+    for(let y=y0;y<y1;y++) for(let x=x0;x<x1;x++){
+      if(!mask[y*W+x]) continue;
+      const i=(y*W+x)*4;
+      let sr=0,sg=0,sb=0,n=0;
+      const nb=[[1,0],[-1,0],[0,1],[0,-1]];
+      for(const [a,b] of nb){
+        const nx=x+a, ny=y+b;
+        if(nx<0||ny<0||nx>=W||ny>=H) continue;
+        const j=(ny*W+nx)*4;
+        sr+=data[j]; sg+=data[j+1]; sb+=data[j+2]; n++;
+      }
+      if(n){ data[i]=sr/n; data[i+1]=sg/n; data[i+2]=sb/n; }
+    }
+  }
+
+  ctx.putImageData(before,0,0);
+  hint.textContent = 'Done. Reposition for another spot, or Save.';
+}
+
+eraseB.addEventListener('click', erase);
+
+undoB.addEventListener('click', ()=>{
+  if(!history.length) return;
+  ctx.putImageData(history.pop(),0,0);
+  if(!history.length) undoB.disabled=true;
+  hint.textContent='Reverted last erase.';
+});
+
+saveB.addEventListener('click', ()=>{
+  cv.toBlob(b=>{
+    const a=document.createElement('a');
+    a.href=URL.createObjectURL(b);
+    a.download = fileName+'_cleaned.png';
+    a.click();
+    setTimeout(()=>URL.revokeObjectURL(a.href),1000);
+  }, 'image/png');
+});
+</script>
+</body>
+</html>
